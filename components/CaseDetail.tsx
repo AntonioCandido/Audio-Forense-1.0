@@ -1,259 +1,265 @@
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { getRecord, updateRecord, deleteRecord } from '../services/db';
-import { AudioRecord } from '../types';
+import { useApp } from '../App';
+import { AudioRecord, ForensicLogEntry } from '../types';
 import { generateForensicAnalysis } from '../services/geminiService';
 import { generatePdfReport } from '../services/reportService';
-import { getAddressFromCoordinates } from '../services/geolocationService';
-import { logTranscriptionEvent } from '../services/loggingService';
-import { ClockIcon, LocationMarkerIcon, DocumentReportIcon, TrashIcon, AnalyzeIcon, ChevronLeftIcon, AlertTriangleIcon, FingerPrintIcon, XIcon, CogIcon, CheckCircleIcon } from './Icons';
+import { v4 as uuidv4 } from 'uuid';
+import { ForensicPlayer } from './ForensicPlayer';
+import { ClockIcon, LocationMarkerIcon, DocumentReportIcon, TrashIcon, AnalyzeIcon, ChevronLeftIcon, FingerPrintIcon, XIcon, CogIcon, CheckCircleIcon, ClipboardListIcon, AlertTriangleIcon, PlayIcon, PauseIcon } from './Icons';
 import { formatDurationFromMs, formatTimestamp } from '../utils/formatters';
 
-interface CaseDetailProps {
-    useCredit: () => boolean;
-}
-
-// Helper to calculate SHA-256 hash
-const calculateHash = async (blob: Blob): Promise<string> => {
-    const buffer = await blob.arrayBuffer();
-    const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-};
-
-export const CaseDetail: React.FC<CaseDetailProps> = ({ useCredit }) => {
-    const { id } = useParams<{ id: string }>();
+export const CaseDetail: React.FC<{ useCredit: () => boolean }> = ({ useCredit }) => {
+    const { id } = useParams();
     const navigate = useNavigate();
-    const [record, setRecord] = useState<AudioRecord | null>(null);
-    const [isLoading, setIsLoading] = useState(true);
+    const { records, updateRecord, deleteRecord, addLog } = useApp();
     const [isAnalyzing, setIsAnalyzing] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const [address, setAddress] = useState<string>('Obtendo endereço...');
-    const [analysisTokenCount, setAnalysisTokenCount] = useState<number | null>(null);
-    const audioRef = useRef<HTMLAudioElement>(null);
+    const [showAudit, setShowAudit] = useState(false);
     
-    const fetchRecordData = useCallback(async () => {
-        if (!id) return;
-        try {
-            const fetchedRecord = await getRecord(id);
-            if (fetchedRecord) {
-                setRecord(fetchedRecord);
-            } else {
-                setError("Gravação não encontrada.");
-            }
-        } catch (err) {
-            setError("Falha ao carregar a gravação.");
-        } finally {
-            setIsLoading(false);
-        }
-    }, [id]);
+    const record = useMemo(() => records.find(r => r.id === id), [records, id]);
 
-    useEffect(() => {
-        fetchRecordData();
-    }, [fetchRecordData]);
-
-    useEffect(() => {
-        if (record?.geolocation) {
-            getAddressFromCoordinates(
-                record.geolocation.latitude,
-                record.geolocation.longitude
-            ).then(fetchedAddress => {
-                setAddress(fetchedAddress);
-            });
-        } else if (record) { 
-            setAddress("Geolocalização não disponível");
-        }
-    }, [record]);
-    
-    const handleAnalyze = async () => {
+    const logEvent = async (event: ForensicLogEntry['event'], description: string) => {
         if (!record) return;
-        if (!useCredit()) {
-            alert("Créditos insuficientes para realizar a análise.");
-            return;
-        }
+        const newLog: ForensicLogEntry = { id: uuidv4(), timestamp: Date.now(), event, description, userAction: 'Ação de Usuário Logado' };
+        const updated = { ...record, forensicData: { ...record.forensicData, auditTrail: [...(record.forensicData.auditTrail || []), newLog] } };
+        updateRecord(updated);
+    };
 
+    const handleAnalyze = async () => {
+        if (!record || !useCredit()) return;
         setIsAnalyzing(true);
-        setError(null);
-
         try {
-            const { transcript, analysis, tokenCount } = await generateForensicAnalysis(
-                record.audioBlob,
-                record.duration,
-                record.timestamp,
-                record.geolocation
-            );
+            const { transcript, analysis, tokenUsage } = await generateForensicAnalysis(record.audioBlob, record.duration, record.timestamp, record.geolocation);
+            const copyHash = await crypto.subtle.digest('SHA-256', await record.audioBlob.arrayBuffer()).then(b => Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join(''));
             
-            const integrityHash = await calculateHash(record.audioBlob);
-
-            const updatedRecord: AudioRecord = {
-                ...record,
-                forensicData: { transcript, analysis, integrityHash },
+            const forensicUpdate = {
+                ...record.forensicData,
+                transcript,
+                analysis,
+                forensicCopyHash: copyHash,
+                auditTrail: [...record.forensicData.auditTrail, {
+                    id: uuidv4(),
+                    timestamp: Date.now(),
+                    event: 'ANALYSIS' as const,
+                    description: `Análise pericial da Cópia de Trabalho concluída. Tokens: ${tokenUsage.total} (In: ${tokenUsage.input}, Out: ${tokenUsage.output}).`,
+                    hashSnapshot: copyHash,
+                    userAction: 'Algoritmo de IA Forense'
+                }]
             };
-            await updateRecord(updatedRecord);
-            setRecord(updatedRecord);
-            
-            // Log the transcription event after successful analysis
-            await logTranscriptionEvent({
-                caseName: updatedRecord.name,
-                audioDuration: updatedRecord.duration,
-                tokensConsumed: tokenCount,
+            const updated = { ...record, forensicData: forensicUpdate };
+            updateRecord(updated);
+
+            // LOG DE AUDITORIA EXTERNA
+            addLog({
+                id: uuidv4(),
+                timestamp: Date.now(),
+                caseName: record.name,
+                audioDuration: record.duration,
+                tokens: tokenUsage,
+                hashReference: record.forensicData.integrityHash
             });
 
-            setAnalysisTokenCount(tokenCount);
-        } catch (err) {
-            setError(err instanceof Error ? err.message : "Ocorreu um erro desconhecido durante a análise.");
-        } finally {
-            setIsAnalyzing(false);
+        } finally { setIsAnalyzing(false); }
+    };
+
+const handleDelete = async () => {
+        if (id && window.confirm('EXCLUIR PERMANENTEMENTE? Esta ação é irreversível e removerá a Matriz Original e sua Cadeia de Custódia.')) {
+            deleteRecord(id);
+            navigate('/');
         }
     };
 
-    const handleDelete = async () => {
-        if (record && window.confirm(`Tem certeza que deseja excluir o caso "${record.name}"? Esta ação não pode ser desfeita.`)) {
-            try {
-                await deleteRecord(record.id);
-                navigate('/');
-            } catch (err) {
-                setError("Falha ao excluir a gravação.");
-            }
-        }
-    };
+    if (!record) return <div className="p-8 text-center text-brand-light">Carregando objeto pericial...</div>;
 
-    if (isLoading) return <div className="text-center p-8">Carregando detalhes do caso...</div>;
-    if (error) return <div className="text-center p-8 text-red-400">{error}</div>;
-    if (!record) return <div className="text-center p-8">Caso não encontrado.</div>;
-
-    const audioUrl = URL.createObjectURL(record.audioBlob);
-    
     return (
-        <>
-            <div className="bg-brand-secondary p-4 sm:p-6 rounded-lg shadow-xl relative">
-                <button onClick={() => navigate('/')} className="absolute top-4 left-4 flex items-center text-brand-light hover:text-brand-cyan transition-colors">
-                    <ChevronLeftIcon className="w-6 h-6" />
-                    <span className="ml-1 hidden sm:inline">Voltar ao Painel</span>
+        <div className="max-w-6xl mx-auto animate-fade-in pb-12">
+            <div className="flex justify-between items-center mb-8">
+                <button onClick={() => navigate('/')} className="text-brand-light hover:text-brand-cyan flex items-center transition-colors">
+                    <ChevronLeftIcon className="w-5 h-5 mr-1"/> Painel Principal
                 </button>
-                <button 
-                    onClick={() => navigate('/')} 
-                    className="absolute top-4 right-4 text-brand-light hover:text-white transition-colors"
-                    aria-label="Fechar"
-                >
-                    <XIcon className="w-6 h-6" />
-                </button>
-                <h2 className="text-2xl sm:text-3xl font-bold text-center mb-6 text-brand-text">{record.name}</h2>
-                
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                    {/* Left Column: Details & Actions */}
-                    <div className="lg:col-span-1 space-y-4">
-                        <div className="bg-brand-primary p-4 rounded-lg">
-                            <h3 className="font-semibold mb-2 border-b border-brand-accent pb-2">Metadados</h3>
-                            <div className="text-sm space-y-2 text-brand-light">
-                            <p className="flex items-center"><ClockIcon className="w-4 h-4 mr-2 text-brand-cyan" /> {formatTimestamp(record.timestamp)}</p>
-                            <p><strong>Duração:</strong> {formatDurationFromMs(record.duration * 1000)}</p>
+                <div className="flex space-x-3">
+                    <button onClick={handleDelete} className="flex items-center px-4 py-2 bg-brand-primary border border-red-500/50 rounded-lg text-red-500 hover:bg-red-500/10 transition-all text-sm font-semibold">
+                        <TrashIcon className="w-4 h-4 mr-2"/> Excluir
+                    </button>
+                    <button onClick={() => setShowAudit(true)} className="flex items-center px-4 py-2 bg-brand-primary border border-brand-accent/50 rounded-lg text-brand-cyan hover:bg-brand-accent/20 transition-all text-sm font-semibold">
+                        <ClipboardListIcon className="w-4 h-4 mr-2"/> Cadeia de Custódia
+                    </button>
+                    <button onClick={() => { logEvent('EXPORT', 'Geração de Laudo Técnico PDF'); generatePdfReport(record); }} className="flex items-center px-4 py-2 bg-blue-600 rounded-lg text-white hover:bg-blue-700 transition-all shadow-lg text-sm font-semibold">
+                        <DocumentReportIcon className="w-4 h-4 mr-2"/> Gerar Laudo Pericial
+                    </button>
+                </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+                {/* Metadados e Integridade */}
+                <div className="lg:col-span-4 space-y-6">
+                    <div className="bg-brand-secondary p-5 rounded-xl border border-brand-accent/20 shadow-xl">
+                        <h3 className="text-xs font-bold text-brand-light mb-4 tracking-widest uppercase flex items-center">
+                            <FingerPrintIcon className="w-4 h-4 mr-2 text-brand-cyan"/> Selagem Criptográfica
+                        </h3>
+                        <div className="space-y-4">
+                            <div className="bg-brand-primary p-3 rounded-lg border border-brand-accent/10">
+                                <p className="text-[10px] text-brand-cyan mb-1 font-mono font-bold uppercase tracking-widest">Hash SHA-256 Matriz</p>
+                                <p className="text-[11px] font-mono break-all text-white/90 leading-tight">{record.forensicData.integrityHash}</p>
                             </div>
-                        </div>
-                        <div className="bg-brand-primary p-4 rounded-lg">
-                            <h3 className="font-semibold mb-2 border-b border-brand-accent pb-2">Geolocalização</h3>
-                            {record.geolocation ? (
-                                <div className="text-sm space-y-1 text-brand-light">
-                                    <p className="flex items-center"><LocationMarkerIcon className="w-4 h-4 mr-2 text-brand-cyan" /> <strong>Lat:</strong> {record.geolocation.latitude.toFixed(5)}</p>
-                                    <p className="ml-6"><strong>Lon:</strong> {record.geolocation.longitude.toFixed(5)}</p>
-                                    <p className="ml-6"><strong>Precisão:</strong> {record.geolocation.accuracy.toFixed(1)}m</p>
-                                    <p className="ml-6 mt-2 pt-2 border-t border-brand-accent/50">
-                                        <strong>Endereço Aprox.:</strong><br />
-                                        {address}
-                                    </p>
-                                </div>
-                            ) : <p className="text-sm text-brand-light">Não disponível</p>}
-                        </div>
-                        {record.recordingSettings && (
-                            <div className="bg-brand-primary p-4 rounded-lg">
-                                <h3 className="font-semibold mb-2 border-b border-brand-accent pb-2 flex items-center">
-                                    <CogIcon className="w-5 h-5 mr-2 text-brand-cyan" />
-                                    Configurações de Gravação
-                                </h3>
-                                <div className="text-sm space-y-1 text-brand-light">
-                                    <p><strong>Ganho:</strong> {record.recordingSettings.gain}x</p>
-                                    <p><strong>Taxa de Amostragem:</strong> {record.recordingSettings.sampleRate / 1000} kHz</p>
-                                    <p><strong>Profundidade de Bits:</strong> {record.recordingSettings.bitDepth}-bit</p>
-                                    <p><strong>Canais:</strong> {record.recordingSettings.channels === 1 ? 'Mono' : 'Estéreo'}</p>
-                                </div>
+                            <div className="bg-brand-primary p-3 rounded-lg border border-brand-accent/10">
+                                <p className="text-[10px] text-brand-light mb-1 font-mono font-bold uppercase tracking-widest">Hash SHA-256 Cópia</p>
+                                <p className="text-[11px] font-mono break-all text-white/90 leading-tight">{record.forensicData.forensicCopyHash || 'AGUARDANDO PROCESSAMENTO'}</p>
                             </div>
-                        )}
-                        <audio ref={audioRef} src={audioUrl} controls className="w-full"></audio>
-                        <div className="flex flex-col space-y-2">
-                            {record.forensicData ? (
-                                <button onClick={() => generatePdfReport(record)} className="w-full flex justify-center items-center bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-lg transition-colors">
-                                    <DocumentReportIcon className="w-5 h-5 mr-2" /> Gerar Relatório PDF
-                                </button>
-                            ) : (
-                                <button onClick={handleAnalyze} disabled={isAnalyzing} className="w-full flex justify-center items-center bg-brand-cyan hover:opacity-90 text-brand-primary font-bold py-2 px-4 rounded-lg transition-colors disabled:bg-gray-500">
-                                    <AnalyzeIcon className="w-5 h-5 mr-2" /> {isAnalyzing ? 'Analisando...' : 'Analisar Áudio (1 Crédito)'}
-                                </button>
-                            )}
-                            <button onClick={handleDelete} className="w-full flex justify-center items-center bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg transition-colors">
-                                <TrashIcon className="w-5 h-5 mr-2" /> Excluir Caso
-                            </button>
                         </div>
                     </div>
 
-                    {/* Right Column: Analysis */}
-                    <div className="lg:col-span-2 bg-brand-primary p-4 rounded-lg">
-                        {isAnalyzing && <div className="text-center p-8">Analisando... Por favor, aguarde.</div>}
-                        {error && !isAnalyzing && <div className="bg-red-900/50 border border-red-500 text-red-300 p-3 rounded-lg flex items-center space-x-2"><AlertTriangleIcon className="w-5 h-5"/><span>{error}</span></div>}
-                        
-                        {record.forensicData ? (
-                            <div className="space-y-6">
-                                <div>
-                                    <h3 className="text-lg sm:text-xl font-semibold mb-2 text-brand-cyan">Transcrição</h3>
-                                    <p className="text-brand-light whitespace-pre-wrap leading-relaxed">{record.forensicData.transcript}</p>
+                    <div className="bg-brand-secondary p-5 rounded-xl border border-brand-accent/20">
+                        <h3 className="text-xs font-bold text-brand-light mb-4 tracking-widest uppercase">Parâmetros de Coleta</h3>
+                        <div className="space-y-3 text-sm">
+                            <p className="flex justify-between">
+                                <span className="text-brand-light">Início:</span>
+                                <span className="text-brand-text font-mono">{formatTimestamp(record.timestamp)}</span>
+                            </p>
+                            <p className="flex justify-between">
+                                <span className="text-brand-light">Base Legal:</span>
+                                <span className="text-brand-cyan font-bold">{record.forensicData.legalBasis}</span>
+                            </p>
+                        </div>
+                    </div>
+
+                    {/* Exibição dos Parâmetros de Hardware */}
+                    {record.recordingSettings && (
+                        <div className="bg-brand-secondary p-5 rounded-xl border border-brand-accent/20">
+                            <h3 className="text-xs font-bold text-brand-light mb-4 tracking-widest uppercase flex items-center">
+                                <CogIcon className="w-4 h-4 mr-2 text-brand-cyan"/> Hardware & DSP
+                            </h3>
+                            <div className="grid grid-cols-2 gap-3 text-xs">
+                                <div className="bg-brand-primary p-2 rounded">
+                                    <span className="text-brand-light block text-[10px] uppercase">Sample Rate</span>
+                                    <span className="font-mono font-bold text-white">{record.recordingSettings.sampleRate / 1000} kHz</span>
                                 </div>
-                                <div>
-                                    <h3 className="text-lg sm:text-xl font-semibold mb-2 text-brand-cyan">Análise Técnica</h3>
-                                    <p className="text-brand-light whitespace-pre-wrap leading-relaxed">{record.forensicData.analysis}</p>
+                                <div className="bg-brand-primary p-2 rounded">
+                                    <span className="text-brand-light block text-[10px] uppercase">Bit Depth</span>
+                                    <span className="font-mono font-bold text-white">{record.recordingSettings.bitDepth}-bit</span>
                                 </div>
-                                <div>
-                                    <h3 className="text-lg sm:text-xl font-semibold mb-2 text-brand-cyan flex items-center"><FingerPrintIcon className="w-5 h-5 mr-2"/>Cadeia de Custódia</h3>
-                                    <p className="text-xs text-brand-light break-all"><strong>Hash SHA-256:</strong> {record.forensicData.integrityHash}</p>
+                                <div className="bg-brand-primary p-2 rounded">
+                                    <span className="text-brand-light block text-[10px] uppercase">Canais</span>
+                                    <span className="font-mono font-bold text-white">{record.recordingSettings.channels === 1 ? 'Mono' : 'Estéreo'}</span>
+                                </div>
+                                <div className="bg-brand-primary p-2 rounded">
+                                    <span className="text-brand-light block text-[10px] uppercase">Ganho (Amp)</span>
+                                    <span className="font-mono font-bold text-brand-cyan">{record.recordingSettings.gain}x</span>
                                 </div>
                             </div>
+                        </div>
+                    )}
+
+                    <div className="bg-brand-primary/50 p-4 rounded-xl border border-red-500/20">
+                        <p className="text-[10px] text-red-300 font-bold uppercase mb-2 flex items-center">
+                            <AlertTriangleIcon className="w-3 h-3 mr-1"/> Limitações Técnicas Declaradas
+                        </p>
+                        <p className="text-[10px] text-brand-light italic leading-relaxed">
+                            A transcrição e diarização são automáticas e probabilísticas. Este documento não substitui a perícia oficial em caso de dúvida sobre a identidade biométrica dos interlocutores.
+                        </p>
+                    </div>
+
+                    <ForensicPlayer audioBlob={record.audioBlob} duration={record.duration} />
+                </div>
+
+                {/* Resultados Periciais */}
+                <div className="lg:col-span-8 space-y-6">
+                    <div className="bg-brand-secondary p-8 rounded-xl border border-brand-accent/20 shadow-2xl min-h-[400px]">
+                        <h1 className="text-2xl font-bold mb-8 text-brand-text border-b border-brand-accent/30 pb-4">{record.name}</h1>
+                        
+                        {record.forensicData.transcript ? (
+                            <div className="space-y-10">
+                                <section>
+                                    <h3 className="text-brand-cyan font-bold mb-4 uppercase text-xs tracking-widest flex items-center">
+                                        <AnalyzeIcon className="w-4 h-4 mr-2"/> Transcrição e Diarização Técnica
+                                    </h3>
+                                    <div className="text-sm text-brand-light whitespace-pre-wrap leading-relaxed bg-brand-primary/40 p-6 rounded-lg font-serif border-l-4 border-brand-cyan/40">
+                                        {record.forensicData.transcript}
+                                    </div>
+                                </section>
+
+                                <section>
+                                    <h3 className="text-brand-cyan font-bold mb-4 uppercase text-xs tracking-widest flex items-center">
+                                        <DocumentReportIcon className="w-4 h-4 mr-2"/> Parecer e Conclusão Técnica
+                                    </h3>
+                                    <div className="text-sm text-brand-light leading-relaxed prose prose-invert max-w-none">
+                                        {record.forensicData.analysis}
+                                    </div>
+                                </section>
+                            </div>
                         ) : (
-                            !isAnalyzing && 
-                            <div className="flex flex-col items-center justify-center h-full text-center">
-                                <AnalyzeIcon className="w-16 h-16 text-brand-accent"/>
-                                <h3 className="mt-4 text-lg sm:text-xl font-semibold">Análise Pendente</h3>
-                                <p className="text-brand-light mt-2">Clique no botão "Analisar Áudio" para gerar a transcrição e o relatório técnico forense.</p>
+                            <div className="h-[300px] flex flex-col items-center justify-center text-center space-y-6">
+                                <div className="p-8 bg-brand-primary rounded-full animate-pulse border-2 border-brand-cyan/20">
+                                    <FingerPrintIcon className="w-16 h-16 text-brand-accent opacity-50"/>
+                                </div>
+                                <div className="max-w-sm">
+                                    <h3 className="text-xl font-bold text-brand-text mb-2">Análise Pendente</h3>
+                                    <p className="text-sm text-brand-light mb-6">Inicie o processamento da Cópia Forense para gerar a transcrição e o laudo técnico.</p>
+                                    <button 
+                                        onClick={handleAnalyze} 
+                                        disabled={isAnalyzing} 
+                                        className="w-full bg-brand-cyan hover:opacity-90 text-brand-primary font-bold py-4 rounded-xl flex items-center justify-center space-x-3 transition-all transform active:scale-95 shadow-lg"
+                                    >
+                                        <AnalyzeIcon className="w-6 h-6"/> 
+                                        <span>{isAnalyzing ? 'PROCESSANDO CÓPIA FORENSE...' : 'EXECUTAR ANÁLISE PERICIAL'}</span>
+                                    </button>
+                                </div>
                             </div>
                         )}
                     </div>
                 </div>
             </div>
 
-            {analysisTokenCount !== null && (
-                <div 
-                    className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50 p-4"
-                    onClick={() => setAnalysisTokenCount(null)}
-                >
-                    <div 
-                        className="bg-brand-secondary p-6 rounded-lg shadow-lg w-full max-w-md relative animate-fade-in text-center"
-                        onClick={(e) => e.stopPropagation()}
-                    >
-                        <CheckCircleIcon className="w-16 h-16 text-green-400 mx-auto mb-4" />
-                        <h2 className="text-2xl font-bold mb-2">Análise Concluída</h2>
-                        <p className="text-brand-light mb-6">
-                            A análise forense do áudio foi finalizada com sucesso.
-                        </p>
-                        <div className="bg-brand-primary p-4 rounded-lg inline-block mb-6">
-                            <p className="text-lg">Tokens utilizados: <span className="font-bold text-brand-cyan">{analysisTokenCount}</span></p>
+            {/* Modal de Auditoria - Cadeia de Custódia */}
+            {showAudit && (
+                <div className="fixed inset-0 z-50 bg-brand-primary/95 flex justify-center items-start p-4 sm:p-10 overflow-y-auto backdrop-blur-sm">
+                    <div className="bg-brand-secondary w-full max-w-4xl rounded-2xl border border-brand-accent/30 shadow-[0_0_50px_rgba(0,0,0,0.5)] animate-slide-up">
+                        <div className="p-6 border-b border-brand-accent/20 flex justify-between items-center sticky top-0 bg-brand-secondary z-10 rounded-t-2xl">
+                            <div>
+                                <h2 className="text-2xl font-bold text-brand-text flex items-center">
+                                    <ClipboardListIcon className="w-6 h-6 mr-2 text-brand-cyan"/> Cadeia de Custódia Digital
+                                </h2>
+                                <p className="text-xs text-brand-light">Registro Cronológico de Eventos (Append-Only)</p>
+                            </div>
+                            <button onClick={() => setShowAudit(false)} className="p-2 hover:bg-brand-accent/20 rounded-lg transition-colors">
+                                <XIcon className="w-8 h-8 text-brand-light"/>
+                            </button>
                         </div>
-                        <button
-                            onClick={() => setAnalysisTokenCount(null)}
-                            className="w-full bg-brand-cyan hover:opacity-90 text-brand-primary font-bold py-3 px-4 rounded-lg transition-opacity"
-                        >
-                            OK
-                        </button>
+                        
+                        <div className="p-8 space-y-8">
+                            <div className="flex items-center space-x-4 p-4 bg-brand-primary/50 rounded-xl border border-brand-cyan/20">
+                                <div className="p-3 bg-brand-cyan/10 rounded-lg">
+                                    <CheckCircleIcon className="w-8 h-8 text-brand-cyan"/>
+                                </div>
+                                <div>
+                                    <p className="text-xs text-brand-light uppercase font-bold tracking-widest">Certificação do Sistema</p>
+                                    <p className="text-sm text-brand-text">Este objeto foi processado sob o protocolo <strong>AudioForense {record.forensicData.systemVersion}</strong>.</p>
+                                </div>
+                            </div>
+
+                            <div className="relative border-l-2 border-brand-accent/30 ml-4 space-y-10 pl-8 pb-10">
+                                {record.forensicData.auditTrail.map((log) => (
+                                    <div key={log.id} className="relative">
+                                        <div className="absolute -left-[41px] top-1 w-5 h-5 rounded-full bg-brand-primary border-2 border-brand-cyan shadow-[0_0_10px_rgba(0,245,212,0.4)]"></div>
+                                        <div className="space-y-1">
+                                            <p className="text-[10px] text-brand-light font-bold uppercase tracking-tighter">{formatTimestamp(log.timestamp)}</p>
+                                            <p className="font-bold text-brand-cyan text-sm">{log.event}</p>
+                                            <p className="text-brand-text text-sm leading-relaxed">{log.description}</p>
+                                            <p className="text-[10px] text-brand-light italic">Responsável: {log.userAction}</p>
+                                            {log.hashSnapshot && (
+                                                <div className="mt-2 p-2 bg-black/30 rounded border border-white/5">
+                                                    <p className="text-[9px] font-mono text-brand-light break-all leading-tight">SHA-256: {log.hashSnapshot}</p>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
                     </div>
                 </div>
             )}
-        </>
+        </div>
     );
 };

@@ -22,3 +22,16 @@ export const formatTimestamp = (timestamp: number): string => {
 
     return `${day}/${month}/${year} ${hours}:${minutes}:${seconds}.${milliseconds}`;
 };
+
+// Formato específico solicitado para o log JSON: DD/MM/YYYY HH:mm:ss
+export const formatDateTimeForLog = (timestamp: number): string => {
+    const date = new Date(timestamp);
+    const day = date.getDate().toString().padStart(2, '0');
+    const month = (date.getMonth() + 1).toString().padStart(2, '0');
+    const year = date.getFullYear();
+    const hours = date.getHours().toString().padStart(2, '0');
+    const minutes = date.getMinutes().toString().padStart(2, '0');
+    const seconds = date.getSeconds().toString().padStart(2, '0');
+    
+    return `${day}/${month}/${year} ${hours}:${minutes}:${seconds}`;
+};

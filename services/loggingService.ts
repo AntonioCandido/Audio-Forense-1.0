@@ -1,36 +1,37 @@
 
-import { v4 as uuidv4 } from 'uuid';
-import { addTranscriptionLog } from './db';
 import { TranscriptionLog } from '../types';
-
-interface LogEventData {
-    caseName: string;
-    audioDuration: number; // in seconds
-    tokensConsumed: number;
-}
+import { formatDateTimeForLog, formatDurationFromMs } from '../utils/formatters';
 
 /**
- * Cria e armazena um log de metadados de uma transcrição.
- * Esta função é chamada após uma análise forense bem-sucedida para
- * registrar o consumo de tokens e outros detalhes relevantes.
- * 
- * @param data - Os dados do evento a serem registrados.
+ * Função assíncrona para gerar e exportar os logs no formato JSON solicitado.
  */
-export const logTranscriptionEvent = async (data: LogEventData): Promise<void> => {
+export const exportLogsToJson = async (logs: TranscriptionLog[]): Promise<void> => {
     try {
-        const newLog: TranscriptionLog = {
-            id: uuidv4(),
-            timestamp: Date.now(),
-            caseName: data.caseName,
-            audioDuration: data.audioDuration,
-            tokensConsumed: data.tokensConsumed,
-        };
+        const formattedLogs = logs.map(log => ({
+            id: log.id,
+            timestamp: formatDateTimeForLog(log.timestamp),
+            duracao: formatDurationFromMs(log.audioDuration * 1000),
+            nome_caso: log.caseName,
+            tokens: {
+                input: log.tokens.input,
+                output: log.tokens.output,
+                total: log.tokens.total
+            },
+            hash_referencia: log.hashReference
+        }));
 
-        await addTranscriptionLog(newLog);
-        console.log('Transcription event logged successfully:', newLog);
-
+        const jsonString = JSON.stringify(formattedLogs, null, 2);
+        const blob = new Blob([jsonString], { type: 'application/json' });
+        
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'logs_transcricao.json';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
     } catch (error) {
-        console.error("Failed to log transcription event:", error);
-        // Em um app real, poderíamos ter uma fila de re-tentativa aqui.
+        console.error("Erro ao exportar logs para JSON:", error);
     }
 };

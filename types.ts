@@ -5,10 +5,26 @@ export interface GeolocationData {
   accuracy: number;
 }
 
+export interface ForensicLogEntry {
+    id: string;
+    timestamp: number;
+    event: 'COLLECTION' | 'READ' | 'ANALYSIS' | 'EXPORT' | 'INTEGRITY_CHECK' | 'ACCESS_CONTROL';
+    description: string;
+    hashSnapshot?: string;
+    userAction: string;
+    metadata?: Record<string, string | number>;
+}
+
 export interface ForensicData {
     transcript: string;
     analysis: string;
-    integrityHash: string;
+    integrityHash: string; // Hash SHA-256 da Matriz Original
+    forensicCopyHash?: string; // Hash SHA-256 da Cópia de Trabalho
+    auditTrail: ForensicLogEntry[];
+    systemVersion: string;
+    deviceInfo: string;
+    limitationsAccepted: boolean;
+    legalBasis: string; // LGPD Compliance field
 }
 
 export interface RecordingSettings {
@@ -25,14 +41,21 @@ export interface AudioRecord {
   duration: number;
   geolocation: GeolocationData | null;
   audioBlob: Blob;
-  forensicData?: ForensicData;
+  forensicData: ForensicData;
   recordingSettings?: RecordingSettings;
+}
+
+export interface TokenUsage {
+    input: number;
+    output: number;
+    total: number;
 }
 
 export interface TranscriptionLog {
     id: string;
     timestamp: number;
     caseName: string;
-    audioDuration: number; // in seconds
-    tokensConsumed: number;
+    audioDuration: number;
+    tokens: TokenUsage;
+    hashReference: string;
 }

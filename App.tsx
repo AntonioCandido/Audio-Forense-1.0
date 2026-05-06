@@ -1,5 +1,5 @@
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, createContext, useContext, useEffect } from 'react';
 import { HashRouter, Routes, Route, useNavigate, useLocation } from 'react-router-dom';
 import { Header } from './components/Header';
 import { Dashboard } from './components/Dashboard';
@@ -7,13 +7,64 @@ import { RecordView } from './components/RecordView';
 import { CaseDetail } from './components/CaseDetail';
 import { CreditManager } from './components/CreditManager';
 import { LogViewer } from './components/LogViewer';
+import { SettingsModal } from './components/SettingsModal';
 import { PlusIcon, HomeIcon, WalletIcon } from './components/Icons';
+import { AudioRecord, TranscriptionLog } from './types';
+
+// Context definition for Records and Logs (No DB version)
+interface AppContextType {
+    records: AudioRecord[];
+    logs: TranscriptionLog[];
+    credits: number;
+    addRecord: (record: AudioRecord) => void;
+    updateRecord: (record: AudioRecord) => void;
+    deleteRecord: (id: string) => void;
+    addLog: (log: TranscriptionLog) => void;
+    addCredits: (amount: number) => void;
+    useCredit: () => boolean;
+}
+
+const AppContext = createContext<AppContextType | undefined>(undefined);
+
+export const useApp = () => {
+    const context = useContext(AppContext);
+    if (!context) throw new Error('useApp must be used within AppProvider');
+    return context;
+};
 
 const AppContent: React.FC = () => {
-    const [credits, setCredits] = useState(10);
+    const [records, setRecords] = useState<AudioRecord[]>([]);
+    const [logs, setLogs] = useState<TranscriptionLog[]>([]);
+    const [credits, setCredits] = useState(() => {
+        const saved = localStorage.getItem('af_credits');
+        return saved ? parseInt(saved, 10) : 10;
+    });
+    
     const [isCreditModalOpen, setIsCreditModalOpen] = useState(false);
+    const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
     const navigate = useNavigate();
     const location = useLocation();
+
+    // Persist credits
+    useEffect(() => {
+        localStorage.setItem('af_credits', credits.toString());
+    }, [credits]);
+
+    const addRecord = useCallback((record: AudioRecord) => {
+        setRecords(prev => [record, ...prev]);
+    }, []);
+
+    const updateRecord = useCallback((record: AudioRecord) => {
+        setRecords(prev => prev.map(r => r.id === record.id ? record : r));
+    }, []);
+
+    const deleteRecord = useCallback((id: string) => {
+        setRecords(prev => prev.filter(r => r.id !== id));
+    }, []);
+
+    const addLog = useCallback((log: TranscriptionLog) => {
+        setLogs(prev => [log, ...prev]);
+    }, []);
 
     const addCredits = useCallback((amount: number) => {
         setCredits(prev => prev + amount);
@@ -26,6 +77,18 @@ const AppContent: React.FC = () => {
         }
         return false;
     }, [credits]);
+
+    const contextValue: AppContextType = {
+        records,
+        logs,
+        credits,
+        addRecord,
+        updateRecord,
+        deleteRecord,
+        addLog,
+        addCredits,
+        useCredit
+    };
 
     const BottomNavBar: React.FC = () => (
         <div className="fixed bottom-0 left-0 right-0 bg-brand-secondary border-t border-brand-accent p-2 flex justify-around items-center md:hidden">
@@ -44,28 +107,36 @@ const AppContent: React.FC = () => {
     );
     
     return (
-        <div className="min-h-screen bg-brand-primary flex flex-col">
-            <Header credits={credits} onAddCreditsClick={() => setIsCreditModalOpen(true)} />
-            <main className="flex-grow container mx-auto p-4 pb-24 md:pb-4">
-                 <Routes>
-                    <Route path="/" element={<Dashboard />} />
-                    <Route path="/record" element={<RecordView />} />
-                    <Route path="/case/:id" element={<CaseDetail useCredit={useCredit} />} />
-                    <Route path="/logs" element={<LogViewer />} />
-                </Routes>
-            </main>
-            <BottomNavBar />
-            {isCreditModalOpen && (
-                <CreditManager 
-                    addCredits={addCredits} 
-                    currentCredits={credits} 
-                    onClose={() => setIsCreditModalOpen(false)} 
+        <AppContext.Provider value={contextValue}>
+            <div className="min-h-screen bg-brand-primary flex flex-col">
+                <Header 
+                    credits={credits} 
+                    onAddCreditsClick={() => setIsCreditModalOpen(true)} 
+                    onOpenSettings={() => setIsSettingsModalOpen(true)}
                 />
-            )}
-        </div>
+                <main className="flex-grow container mx-auto p-4 pb-24 md:pb-4">
+                     <Routes>
+                        <Route path="/" element={<Dashboard />} />
+                        <Route path="/record" element={<RecordView />} />
+                        <Route path="/case/:id" element={<CaseDetail useCredit={useCredit} />} />
+                        <Route path="/logs" element={<LogViewer />} />
+                    </Routes>
+                </main>
+                <BottomNavBar />
+                {isCreditModalOpen && (
+                    <CreditManager 
+                        addCredits={addCredits} 
+                        currentCredits={credits} 
+                        onClose={() => setIsCreditModalOpen(false)} 
+                    />
+                )}
+                {isSettingsModalOpen && (
+                    <SettingsModal onClose={() => setIsSettingsModalOpen(false)} />
+                )}
+            </div>
+        </AppContext.Provider>
     );
 }
-
 
 const App: React.FC = () => {
     return (

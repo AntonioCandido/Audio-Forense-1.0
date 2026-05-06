@@ -1,9 +1,9 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
-import { GeolocationData } from '../types';
+import { GeolocationData, TokenUsage } from '../types';
 import { formatDurationFromMs, formatTimestamp } from "../utils/formatters";
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY as string });
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 const blobToBase64 = (blob: Blob): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -24,7 +24,7 @@ export const generateForensicAnalysis = async (
     duration: number,
     timestamp: number,
     geolocation: GeolocationData | null
-): Promise<{ transcript: string; analysis: string; tokenCount: number }> => {
+): Promise<{ transcript: string; analysis: string; tokenUsage: TokenUsage }> => {
     const prompt = `
         Atue como: Um Especialista Sênior em Perícia Forense Digital, com alta capacidade em Diarização de Voz, Biometria Vocal e Transcrição Jurídica.
         Sua tarefa é analisar o arquivo de áudio fornecido e gerar um Laudo Técnico estruturado e preciso.
@@ -46,15 +46,17 @@ export const generateForensicAnalysis = async (
         - Adicione uma marcação de tempo (timestamp) no formato \`[HH:MM:SS]\` no início de cada bloco de fala.
         - Transcreva o áudio de forma literal (ipsis litteris). Se trechos forem inaudíveis ou contiverem apenas ruído, indique isso claramente (ex: \`[inaudível]\` ou \`[ruído]\`). **NÃO INVENTE CONTEÚDO.**
 
-        **2. Análise Biométrica e Acústica (Baseada na Transcrição):**
-        - Com base nas vozes identificadas na transcrição, realize uma análise detalhada para cada locutor:
-            *   **Características Fundamentais:** Descreva as características perceptíveis como tom, ritmo e entonação.
-            *   **Análise Comportamental:** Aponte padrões como ritmo de fala, uso de pausas, sotaque e outras particularidades vocais.
-            *   **Probabilidade de Correspondência:** Se aplicável, com base nas características, estabeleça uma probabilidade técnica de correspondência (Baixa, Média, Alta) para verificação de locutor.
+        **2. Análise Biométrica, Acústica e Emocional:**
+        - Analise as vozes identificadas:
+            *   **Características Fundamentais:** Tom (pitch), timbre, cadência e entonação.
+            *   **Análise de Stress Vocal:** Identifique variações de micro-tremas ou mudanças bruscas de ritmo que possam sugerir hesitação, ansiedade ou convicção.
+            *   **Ambiente Acústico:** Descreva o ruído de fundo (ex: trânsito, vento, ambiente fechado) e se há indícios de eco ou reverberação que ajudem a situar o local da gravação.
+            *   **Probabilidade de Correspondência:** Estabeleça uma probabilidade técnica de correspondência para verificação de locutor.
 
-        **3. Conclusão Pericial:**
-        - **Integridade da Prova:** Com base na análise do áudio, relate qualquer sinal de manipulação digital, edições, ruídos inseridos ou indícios de vozes sintéticas (deepfakes).
-        - **Parecer Técnico:** Forneça um resumo sobre a identidade dos locutores e a integridade do áudio com base no conteúdo transcrito.
+        **3. Verificação de Integridade e Sinais de Manipulação:**
+            *   **Descontinuidades:** Procure por saltos bruscos no ruído de fundo que sugiram cortes.
+            *   **Artefatos Digitais:** Identifique ruídos metálicos ou distorções comuns em processamentos de IA/Deepfake.
+            *   **Conclusão Final:** Um parecer conclusivo sobre a viabilidade jurídica do material.
         
         **--- FIM DO LAUDO TÉCNICO ---**
 
@@ -73,7 +75,7 @@ export const generateForensicAnalysis = async (
         const textPart = { text: prompt };
 
         const response = await ai.models.generateContent({
-            model: "gemini-3-flash-preview",
+            model: "gemini-3.1-pro-preview",
             contents: { parts: [audioPart, textPart] },
             config: {
                 responseMimeType: "application/json",
@@ -94,14 +96,24 @@ export const generateForensicAnalysis = async (
             }
         });
         
-        const jsonText = response.text.trim();
+        let jsonText = response.text.trim();
+        if (jsonText.startsWith('```json')) {
+            jsonText = jsonText.replace(/^```json\n?/, '').replace(/\n?```$/, '');
+        } else if (jsonText.startsWith('```')) {
+            jsonText = jsonText.replace(/^```\n?/, '').replace(/\n?```$/, '');
+        }
         const parsedResponse = JSON.parse(jsonText);
-        const tokenCount = response.candidates?.[0]?.tokenCount || 0;
+        
+        const tokenUsage: TokenUsage = {
+            input: response.usageMetadata?.promptTokenCount || 0,
+            output: response.usageMetadata?.candidatesTokenCount || 0,
+            total: response.usageMetadata?.totalTokenCount || 0
+        };
         
         return {
             transcript: parsedResponse.transcript || "Transcrição não pôde ser gerada.",
             analysis: parsedResponse.analysis || "Análise não pôde ser gerada.",
-            tokenCount: tokenCount
+            tokenUsage: tokenUsage
         };
     } catch (error) {
         console.error("Error generating forensic analysis:", error);

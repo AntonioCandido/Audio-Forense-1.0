@@ -2,35 +2,45 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { v4 as uuidv4 } from 'uuid';
-import { addRecord } from '../services/db';
-import { AudioRecord, GeolocationData } from '../types';
-import { MicIcon, StopIcon, SaveIcon, LocationMarkerIcon, AlertTriangleIcon, CogIcon } from './Icons';
+import { useApp } from '../App';
+import { AudioRecord, GeolocationData, ForensicLogEntry } from '../types';
+import { MicIcon, StopIcon, SaveIcon, LocationMarkerIcon, AlertTriangleIcon, CogIcon, XIcon } from './Icons';
 import { formatDurationFromMs } from '../utils/formatters';
 
+const calculateHash = async (blob: Blob): Promise<string> => {
+    const buffer = await blob.arrayBuffer();
+    const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+};
+
 export const RecordView: React.FC = () => {
-    const [duration, setDuration] = useState(0); // Duration in milliseconds
+    const { addRecord } = useApp();
+    const [duration, setDuration] = useState(0);
     const [caseName, setCaseName] = useState('');
     const [geolocation, setGeolocation] = useState<GeolocationData | null>(null);
     const [status, setStatus] = useState<'idle' | 'recording' | 'stopped' | 'saving'>('idle');
     const [error, setError] = useState<string | null>(null);
-
-    // Hardware settings state
+    
+    // Configurações de Hardware e DSP (Inicializadas do LocalStorage)
     const [showSettings, setShowSettings] = useState(false);
-    const [gain, setGain] = useState(2);
-    const [sampleRate, setSampleRate] = useState(96000);
-    const [bitDepth, setBitDepth] = useState(24);
-    const [channels, setChannels] = useState(2);
+    const [gain, setGain] = useState(() => parseFloat(localStorage.getItem('audio_gain') || '1.0'));
+    const [sampleRate, setSampleRate] = useState(() => parseInt(localStorage.getItem('audio_sampleRate') || '48000'));
+    const [bitDepth, setBitDepth] = useState(() => parseInt(localStorage.getItem('audio_bitDepth') || '16'));
+    const [channels, setChannels] = useState(() => parseInt(localStorage.getItem('audio_channels') || '1'));
 
     const mediaRecorderRef = useRef<MediaRecorder | null>(null);
     const audioChunksRef = useRef<Blob[]>([]);
     const timerRef = useRef<number | null>(null);
     const navigate = useNavigate();
 
+    // Referências do Web Audio API
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const audioContextRef = useRef<AudioContext | null>(null);
-    const analyserRef = useRef<AnalyserNode | null>(null);
     const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
     const gainNodeRef = useRef<GainNode | null>(null);
+    const analyserRef = useRef<AnalyserNode | null>(null);
+    const streamDestinationRef = useRef<MediaStreamAudioDestinationNode | null>(null);
     const animationFrameIdRef = useRef<number | null>(null);
 
     useEffect(() => {
@@ -43,146 +53,166 @@ export const RecordView: React.FC = () => {
         };
     }, []);
     
+    // Monitorar mudanças no ganho em tempo real durante a gravação
+    useEffect(() => {
+        if (gainNodeRef.current) {
+            // Suaviza a transição de volume para evitar 'pops'
+            gainNodeRef.current.gain.setTargetAtTime(gain, audioContextRef.current?.currentTime || 0, 0.1);
+        }
+    }, [gain]);
+
     const drawWaveform = useCallback(() => {
         if (!analyserRef.current || !canvasRef.current) return;
-        
         const analyser = analyserRef.current;
         const canvas = canvasRef.current;
         const context = canvas.getContext('2d');
         if (!context) return;
-        
-        const bufferLength = analyser.fftSize;
+        const bufferLength = analyser.frequencyBinCount;
         const dataArray = new Uint8Array(bufferLength);
         
         const draw = () => {
             animationFrameIdRef.current = requestAnimationFrame(draw);
             analyser.getByteTimeDomainData(dataArray);
+            
             context.fillStyle = '#0D1B2A';
             context.fillRect(0, 0, canvas.width, canvas.height);
+            context.lineWidth = 2;
+            context.strokeStyle = '#00F5D4';
+            context.beginPath();
             
-            const barWidth = 2;
+            const sliceWidth = canvas.width * 1.0 / bufferLength;
             let x = 0;
-            const centerY = canvas.height / 2;
-
             for (let i = 0; i < bufferLength; i++) {
                 const v = dataArray[i] / 128.0;
-                const barHeight = (v - 1.0) * centerY;
-                const gradient = context.createLinearGradient(0, centerY - Math.abs(barHeight), 0, centerY + Math.abs(barHeight));
-                gradient.addColorStop(0, '#00F5D4');
-                gradient.addColorStop(0.5, '#415A77');
-                gradient.addColorStop(1, '#00F5D4');
-                context.fillStyle = gradient;
-                context.fillRect(x, centerY - Math.abs(barHeight), barWidth, Math.abs(barHeight) * 2);
-                x += barWidth + 1;
-                if (x > canvas.width) break;
+                const y = v * canvas.height / 2;
+                if (i === 0) context.moveTo(x, y);
+                else context.lineTo(x, y);
+                x += sliceWidth;
+            }
+            context.lineTo(canvas.width, canvas.height / 2);
+            context.stroke();
+            
+            // Indicador visual de clipping se o ganho for muito alto
+            if (gain > 1.5) {
+                context.fillStyle = 'rgba(255, 0, 0, 0.1)';
+                context.fillRect(0, 0, canvas.width, canvas.height);
+                context.font = "10px monospace";
+                context.fillStyle = "red";
+                context.fillText(`GAIN: ${gain.toFixed(1)}x`, 5, 15);
             }
         };
         draw();
-    }, []);
+    }, [gain]);
 
-    useEffect(() => {
-        if (status === 'recording') {
-            drawWaveform();
-        }
-    }, [status, drawWaveform]);
-
-
-    const handleGainChange = (newGain: number) => {
-        setGain(newGain);
-        if (gainNodeRef.current && audioContextRef.current) {
-            gainNodeRef.current.gain.setValueAtTime(newGain, audioContextRef.current.currentTime);
-        }
-    };
-
-    const getGeolocation = () => {
-        if (navigator.geolocation) {
-            navigator.geolocation.getCurrentPosition(
-                (position) => setGeolocation({
-                    latitude: position.coords.latitude,
-                    longitude: position.coords.longitude,
-                    accuracy: position.coords.accuracy,
-                }),
-                (err) => {
-                    console.error("Geolocation error:", err);
-                    setError("Não foi possível obter a geolocalização. Verifique as permissões.");
-                }
-            );
-        } else {
-            setError("Geolocalização não é suportada neste navegador.");
-        }
-    };
-    
     const startRecording = async () => {
+        if (!caseName.trim()) { setError("Obrigatório: Nome do Caso para Cadeia de Custódia."); return; }
         setError(null);
-        if (!caseName.trim()) {
-            setError("Por favor, insira um nome para o caso.");
-            return;
-        }
-        
+
         try {
-            const constraints = {
-                audio: { sampleRate, sampleSize: bitDepth, channelCount: channels }
-            };
-            const stream = await navigator.mediaDevices.getUserMedia(constraints);
-            getGeolocation();
-
-            const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate });
-            audioContextRef.current = audioContext;
-            
-            sourceNodeRef.current = audioContext.createMediaStreamSource(stream);
-            const gainNode = audioContext.createGain();
-            gainNode.gain.setValueAtTime(gain, audioContext.currentTime);
-            gainNodeRef.current = gainNode;
-            
-            analyserRef.current = audioContext.createAnalyser();
-            analyserRef.current.fftSize = 2048;
-
-            const destination = audioContext.createMediaStreamDestination();
-            
-            // Connect nodes in parallel
-            sourceNodeRef.current.connect(gainNode);
-            gainNode.connect(analyserRef.current); // Connect to analyser for visualization
-            gainNode.connect(destination); // Also connect to destination for recording
-            
-            const mediaRecorder = new MediaRecorder(destination.stream);
-            mediaRecorderRef.current = mediaRecorder;
-            audioChunksRef.current = [];
-            mediaRecorder.ondataavailable = (event) => audioChunksRef.current.push(event.data);
-            mediaRecorder.onstop = () => {
-                setStatus('stopped');
-                stream.getTracks().forEach(track => track.stop());
-                if (destination.stream) {
-                    destination.stream.getTracks().forEach(track => track.stop());
+            // 1. Solicita acesso ao microfone com restrições de hardware
+            const constraints: MediaStreamConstraints = {
+                audio: {
+                    echoCancellation: false, // Desligar processamento automático para pureza forense
+                    noiseSuppression: false,
+                    autoGainControl: false, // Nós controlaremos o ganho manualmente
+                    channelCount: channels,
+                    sampleSize: bitDepth,
+                    sampleRate: sampleRate
                 }
             };
-            mediaRecorder.start();
+
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    pos => setGeolocation({ latitude: pos.coords.latitude, longitude: pos.coords.longitude, accuracy: pos.coords.accuracy }),
+                    () => console.warn("Geolocalização não disponível ou negada.")
+                );
+            }
+
+            // 2. Configura o AudioContext com a taxa de amostragem desejada
+            const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+            const audioContext = new AudioContextClass({ sampleRate });
+            audioContextRef.current = audioContext;
+
+            // 3. Cria os nós de processamento
+            const source = audioContext.createMediaStreamSource(stream);
+            const gainNode = audioContext.createGain();
+            const analyser = audioContext.createAnalyser();
+            const destination = audioContext.createMediaStreamDestination();
+
+            // 4. Configura valores iniciais
+            gainNode.gain.value = gain;
+            analyser.fftSize = 2048;
+
+            // 5. Conecta o grafo: Source -> Gain -> Analyser -> Destination (Gravador)
+            // Nota: O Analyser está DEPOIS do Gain, para vermos o sinal amplificado.
+            source.connect(gainNode);
+            gainNode.connect(analyser);
+            gainNode.connect(destination);
+
+            // Armazena referências para limpeza e controle
+            sourceNodeRef.current = source;
+            gainNodeRef.current = gainNode;
+            analyserRef.current = analyser;
+            streamDestinationRef.current = destination;
+            
+            // 6. Inicia o MediaRecorder com o fluxo processado (destination.stream)
+            // Isso garante que o áudio gravado tenha o ganho aplicado.
+            mediaRecorderRef.current = new MediaRecorder(destination.stream, {
+                mimeType: 'audio/webm;codecs=opus',
+                audioBitsPerSecond: 128000 * channels // Tenta manter qualidade alta
+            });
+
+            audioChunksRef.current = [];
+            mediaRecorderRef.current.ondataavailable = (e) => {
+                if (e.data.size > 0) audioChunksRef.current.push(e.data);
+            };
+            mediaRecorderRef.current.onstop = () => setStatus('stopped');
+            mediaRecorderRef.current.start();
+            
             setStatus('recording');
             setDuration(0);
-            timerRef.current = window.setInterval(() => setDuration(prev => prev + 10), 10);
-        } catch (err) {
-            console.error("Error starting recording:", err);
-            setError("Não foi possível iniciar a gravação. Verifique as permissões e se o hardware suporta as configurações selecionadas.");
+            timerRef.current = window.setInterval(() => setDuration(prev => prev + 100), 100);
+            drawWaveform();
+
+        } catch (err) { 
+            console.error(err);
+            setError("Falha ao iniciar gravação. Verifique permissões ou configurações de hardware incompatíveis."); 
         }
     };
 
     const stopRecording = () => {
-        if (mediaRecorderRef.current) {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
             mediaRecorderRef.current.stop();
+            // Parar as tracks do microfone para liberar o ícone de gravação do navegador
+            sourceNodeRef.current?.mediaStream.getTracks().forEach(track => track.stop());
             if (timerRef.current) clearInterval(timerRef.current);
-            if (animationFrameIdRef.current) cancelAnimationFrame(animationFrameIdRef.current);
-            
-            gainNodeRef.current?.disconnect();
-            sourceNodeRef.current?.disconnect();
-            if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-                audioContextRef.current.close().catch(console.error);
-            }
-            audioContextRef.current = null;
+            // Não fechamos o AudioContext imediatamente se quisermos reproduzir algo, mas aqui fechamos para limpeza
+            audioContextRef.current?.suspend(); 
         }
     };
 
     const saveRecording = async () => {
         setStatus('saving');
         const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const integrityHash = await calculateHash(audioBlob); 
+        
+        const initialLog: ForensicLogEntry = {
+            id: uuidv4(),
+            timestamp: Date.now(),
+            event: 'COLLECTION',
+            description: `Preservação da Matriz Original. Ganho: ${gain}x, Taxa: ${sampleRate}Hz.`,
+            hashSnapshot: integrityHash,
+            userAction: 'Coleta de Campo',
+            metadata: { 
+                userAgent: navigator.userAgent,
+                gain: gain,
+                sampleRate: sampleRate,
+                channels: channels
+            }
+        };
+
         const newRecord: AudioRecord = {
             id: uuidv4(),
             name: caseName,
@@ -191,98 +221,198 @@ export const RecordView: React.FC = () => {
             geolocation,
             audioBlob,
             recordingSettings: { gain, sampleRate, bitDepth, channels },
+            forensicData: {
+                transcript: '',
+                analysis: '',
+                integrityHash: integrityHash,
+                auditTrail: [initialLog],
+                systemVersion: '3.1.0-hardware-ctrl',
+                deviceInfo: navigator.userAgent,
+                limitationsAccepted: true,
+                legalBasis: 'Art. 7, VI - Lei 13.709/2018'
+            }
         };
-        try {
-            await addRecord(newRecord);
-            navigate(`/case/${newRecord.id}`);
-        } catch(err) {
-            console.error("Error saving record:", err);
-            setError("Falha ao salvar a gravação.");
-            setStatus('stopped');
-        }
+        await addRecord(newRecord);
+        navigate(`/case/${newRecord.id}`);
     };
 
-    const isRecordingOrSaving = status === 'recording' || status === 'saving';
-
     return (
-        <div className="flex flex-col items-center justify-center h-full p-4 bg-brand-secondary rounded-lg shadow-2xl">
-            <div className="w-full flex justify-between items-center">
-                <h2 className="text-xl sm:text-2xl font-bold">Nova Coleta de Áudio</h2>
-                <button onClick={() => setShowSettings(!showSettings)} className="text-brand-light hover:text-brand-cyan p-2">
-                    <CogIcon className="w-6 h-6" />
+        <div className="flex flex-col items-center justify-center min-h-[70vh] p-4 bg-brand-secondary rounded-lg shadow-2xl border border-brand-accent/30 animate-fade-in relative">
+            <div className="w-full flex justify-between items-start mb-6 px-2">
+                <div>
+                    <h2 className="text-xl sm:text-2xl font-bold text-brand-cyan">Coleta Forense</h2>
+                    <p className="text-xs text-brand-light">Controle de Hardware Ativo</p>
+                </div>
+                <button 
+                    onClick={() => setShowSettings(true)} 
+                    className={`p-2 rounded-lg transition-colors ${showSettings ? 'bg-brand-cyan text-brand-primary' : 'text-brand-light hover:text-brand-cyan'}`}
+                    disabled={status === 'recording'}
+                    title="Configurações de Hardware"
+                >
+                    <CogIcon className="w-6 h-6"/>
                 </button>
             </div>
-            {error && (
-                <div className="bg-red-500 text-white p-3 rounded-lg my-4 flex items-center space-x-2 w-full max-w-md">
-                    <AlertTriangleIcon className="w-5 h-5"/>
-                    <span>{error}</span>
+
+            {/* Painel de Configurações Técnicas - MODAL */}
+            {showSettings && (
+                <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in" onClick={() => setShowSettings(false)}>
+                    <div className="bg-brand-secondary border border-brand-accent p-6 rounded-xl w-full max-w-md shadow-[0_0_50px_rgba(0,0,0,0.5)] relative animate-scale-up" onClick={e => e.stopPropagation()}>
+                        <button 
+                            onClick={() => setShowSettings(false)} 
+                            className="absolute top-4 right-4 text-brand-light hover:text-white transition-colors"
+                        >
+                            <XIcon className="w-6 h-6"/>
+                        </button>
+                        
+                        <h3 className="text-xl font-bold text-brand-text mb-6 flex items-center">
+                            <CogIcon className="w-6 h-6 mr-3 text-brand-cyan"/>
+                            Hardware & DSP (Sessão Atual)
+                        </h3>
+
+                        <div className="grid grid-cols-2 gap-4 text-sm">
+                            <div className="col-span-2 bg-brand-primary/50 p-4 rounded-lg border border-brand-accent/20">
+                                <label className="block text-brand-light text-xs mb-2 uppercase tracking-wide">Amplificação (Ganho Digital)</label>
+                                <div className="flex items-center space-x-3">
+                                    <span className="text-brand-light text-xs w-8">0.5x</span>
+                                    <input 
+                                        type="range" 
+                                        min="0.5" 
+                                        max="4.0" 
+                                        step="0.1" 
+                                        value={gain} 
+                                        onChange={(e) => setGain(parseFloat(e.target.value))}
+                                        className="w-full h-2 bg-brand-secondary rounded-lg appearance-none cursor-pointer accent-brand-cyan"
+                                    />
+                                    <span className="text-brand-cyan font-bold w-12 text-right">{gain.toFixed(1)}x</span>
+                                </div>
+                            </div>
+                            
+                            <div>
+                                <label className="block text-brand-light text-xs mb-1 uppercase tracking-wide">Sample Rate</label>
+                                <select 
+                                    value={sampleRate} 
+                                    onChange={(e) => setSampleRate(parseInt(e.target.value))}
+                                    className="w-full bg-brand-primary text-brand-text border border-brand-accent rounded p-2 focus:ring-1 focus:ring-brand-cyan outline-none"
+                                >
+                                    <option value="44100">44.1 kHz</option>
+                                    <option value="48000">48.0 kHz</option>
+                                    <option value="96000">96.0 kHz</option>
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block text-brand-light text-xs mb-1 uppercase tracking-wide">Resolução</label>
+                                <select 
+                                    value={bitDepth} 
+                                    onChange={(e) => setBitDepth(parseInt(e.target.value))}
+                                    className="w-full bg-brand-primary text-brand-text border border-brand-accent rounded p-2 focus:ring-1 focus:ring-brand-cyan outline-none"
+                                >
+                                    <option value="16">16-bit</option>
+                                    <option value="24">24-bit</option>
+                                    <option value="32">32-bit Float</option>
+                                </select>
+                            </div>
+
+                            <div className="col-span-2">
+                                <label className="block text-brand-light text-xs mb-1 uppercase tracking-wide">Canais</label>
+                                <select 
+                                    value={channels} 
+                                    onChange={(e) => setChannels(parseInt(e.target.value))}
+                                    className="w-full bg-brand-primary text-brand-text border border-brand-accent rounded p-2 focus:ring-1 focus:ring-brand-cyan outline-none"
+                                >
+                                    <option value="1">Mono (Recomendado para Voz)</option>
+                                    <option value="2">Estéreo</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div className="mt-8 pt-4 border-t border-brand-accent/30 text-right">
+                            <button 
+                                onClick={() => setShowSettings(false)}
+                                className="bg-brand-cyan text-brand-primary font-bold py-2 px-6 rounded-lg hover:opacity-90 transition-opacity w-full sm:w-auto"
+                            >
+                                Aplicar Configuração
+                            </button>
+                        </div>
+                    </div>
                 </div>
             )}
+
+            {error && <div className="bg-red-900/50 border border-red-500 text-red-200 p-3 rounded-lg mb-6 flex items-center space-x-2 w-full max-w-md"><AlertTriangleIcon className="w-5 h-5"/><span>{error}</span></div>}
             
-            {showSettings && (
-                 <div className="w-full max-w-md bg-brand-primary p-4 my-4 rounded-lg space-y-4">
-                    <h3 className="font-bold text-center">Configurações de Gravação</h3>
-                    <div>
-                        <label className="block text-sm">Ganho: {gain.toFixed(1)}x</label>
-                        <input type="range" min="0.1" max="5" step="0.1" value={gain} onChange={(e) => handleGainChange(parseFloat(e.target.value))} className="w-full" disabled={isRecordingOrSaving}/>
+            <input 
+                type="text" 
+                value={caseName} 
+                onChange={(e) => setCaseName(e.target.value)} 
+                placeholder="Identificador Único do Caso" 
+                className="w-full max-w-md bg-brand-primary border-2 border-brand-accent/50 rounded-lg py-3 px-4 mb-8 text-center focus:ring-2 focus:ring-brand-cyan outline-none transition-all" 
+                disabled={status === 'recording'}
+            />
+
+            <div className="text-center mb-10 w-full flex flex-col items-center relative">
+                {status === 'recording' ? (
+                    <div className="relative w-full max-w-md">
+                        <canvas ref={canvasRef} className="w-full h-32 mb-6 bg-brand-primary rounded-xl border border-brand-cyan/20 shadow-inner" />
+                        <div className="absolute top-2 right-2 flex space-x-2">
+                            <span className="text-[10px] bg-brand-secondary px-2 py-1 rounded text-brand-cyan border border-brand-cyan/30">
+                                {gain.toFixed(1)}x GAIN
+                            </span>
+                            <span className="text-[10px] bg-brand-secondary px-2 py-1 rounded text-brand-light border border-brand-accent/30">
+                                {sampleRate/1000}kHz
+                            </span>
+                        </div>
                     </div>
-                     <div className="grid grid-cols-2 gap-4">
-                        <div>
-                            <label className="block text-sm">Taxa de Amostragem</label>
-                            <select value={sampleRate} onChange={e => setSampleRate(Number(e.target.value))} className="w-full bg-brand-secondary p-2 rounded" disabled={isRecordingOrSaving}>
-                                <option value="44100">44.1 kHz</option>
-                                <option value="48000">48 kHz</option>
-                                <option value="96000">96 kHz</option>
-                            </select>
-                        </div>
-                        <div>
-                           <label className="block text-sm">Profundidade de Bits</label>
-                            <select value={bitDepth} onChange={e => setBitDepth(Number(e.target.value))} className="w-full bg-brand-secondary p-2 rounded" disabled={isRecordingOrSaving}>
-                                <option value="16">16-bit</option>
-                                <option value="24">24-bit</option>
-                            </select>
-                        </div>
-                     </div>
-                     <div>
-                        <label className="block text-sm">Canais</label>
-                        <select value={channels} onChange={e => setChannels(Number(e.target.value))} className="w-full bg-brand-secondary p-2 rounded" disabled={isRecordingOrSaving}>
-                            <option value="1">Mono</option>
-                            <option value="2">Estéreo</option>
-                        </select>
-                     </div>
-                 </div>
-            )}
-
-            {status === 'idle' || status === 'stopped' ? (
-                <input type="text" value={caseName} onChange={(e) => setCaseName(e.target.value)} placeholder="Nome do Caso" className="w-full max-w-md bg-brand-primary border-2 border-brand-accent rounded-lg py-3 px-4 my-4 text-center text-lg focus:outline-none focus:ring-2 focus:ring-brand-cyan" />
-            ) : (
-                 <p className="text-lg font-semibold my-4">{caseName}</p>
-            )}
-
-            <div className="my-8 text-center">
-                 {status === 'recording' ? (
-                    <canvas ref={canvasRef} className="w-full max-w-md h-24 mb-4 rounded-lg" width="640" height="100"></canvas>
-                ) : <div className="w-full max-w-md h-24 mb-4 rounded-lg bg-brand-primary"/>}
-                <p className="text-4xl sm:text-6xl font-mono tracking-widest">{formatDurationFromMs(duration)}</p>
-                <div className="mt-4 flex items-center justify-center text-brand-light">
-                    {geolocation ? ( <><LocationMarkerIcon className="w-5 h-5 mr-2 text-green-400" /><span>Localização Capturada</span></> ) : ( status === 'recording' ? <><LocationMarkerIcon className="w-5 h-5 mr-2 text-yellow-400 animate-pulse" /><span>Obtendo localização...</span></> : <><LocationMarkerIcon className="w-5 h-5 mr-2 text-gray-500" /><span>Aguardando início</span></>)}
+                ) : (
+                    <div className="h-32 w-full max-w-md flex items-center justify-center text-brand-light opacity-20 border border-dashed border-brand-accent rounded-xl mb-6">
+                        <MicIcon className="w-16 h-16" />
+                    </div>
+                )}
+                
+                <p className="text-6xl font-mono text-brand-cyan mb-2">{formatDurationFromMs(duration).split('.')[0]}</p>
+                <div className="flex items-center text-xs text-brand-light uppercase tracking-tighter">
+                    <LocationMarkerIcon className={`w-4 h-4 mr-1 ${geolocation ? 'text-green-400' : 'animate-pulse'}`}/>
+                    {geolocation ? `GEO: ${geolocation.latitude.toFixed(4)}, ${geolocation.longitude.toFixed(4)}` : 'AGUARDANDO GPS'}
                 </div>
             </div>
 
-            <div className="flex space-x-4">
-                {status !== 'recording' && (
-                    <button onClick={startRecording} disabled={isRecordingOrSaving || !caseName.trim()} className="bg-red-600 hover:bg-red-700 text-white rounded-full p-6 disabled:bg-gray-500 disabled:cursor-not-allowed transition-colors shadow-lg flex flex-col items-center">
-                        <MicIcon className="w-10 h-10" /><span className="mt-2 font-semibold">Iniciar</span>
+            <div className="flex items-center justify-center space-x-8">
+                {status === 'idle' && (
+                    <button onClick={startRecording} className="group relative flex flex-col items-center">
+                        <div className="bg-red-600 p-8 rounded-full hover:bg-red-700 shadow-[0_0_20px_rgba(220,38,38,0.3)] transition-all transform hover:scale-105 active:scale-95">
+                            <MicIcon className="w-12 h-12 text-white"/>
+                        </div>
+                        <span className="mt-4 text-sm font-bold tracking-widest text-brand-light group-hover:text-brand-cyan">GRAVAR</span>
                     </button>
                 )}
                 {status === 'recording' && (
-                     <button onClick={stopRecording} className="bg-brand-cyan hover:bg-opacity-90 text-brand-primary rounded-full p-6 animate-pulse transition-colors shadow-lg flex flex-col items-center">
-                        <StopIcon className="w-10 h-10" /><span className="mt-2 font-semibold">Parar</span>
-                    </button>
+                    <>
+                        <div className="absolute top-1/2 -translate-y-1/2 left-4 md:left-20 hidden md:block">
+                             <label className="text-xs text-brand-light block text-center mb-2">AJUSTE DE GANHO</label>
+                             <input 
+                                type="range" 
+                                min="0.5" 
+                                max="4.0" 
+                                step="0.1" 
+                                value={gain} 
+                                onChange={(e) => setGain(parseFloat(e.target.value))}
+                                className="h-32 -rotate-90 appearance-none bg-brand-primary rounded-lg cursor-pointer accent-brand-cyan shadow-lg border border-brand-accent"
+                            />
+                        </div>
+
+                        <button onClick={stopRecording} className="group relative flex flex-col items-center">
+                            <div className="bg-brand-cyan p-8 rounded-full shadow-[0_0_20px_rgba(0,245,212,0.3)] animate-pulse">
+                                <StopIcon className="w-12 h-12 text-brand-primary"/>
+                            </div>
+                            <span className="mt-4 text-sm font-bold tracking-widest text-brand-cyan">PARAR</span>
+                        </button>
+                    </>
                 )}
-                {(status === 'stopped' || status === 'saving') && (
-                    <button onClick={saveRecording} disabled={isRecordingOrSaving} className="bg-green-600 hover:bg-green-700 text-white rounded-full p-6 disabled:bg-gray-500 transition-colors shadow-lg flex flex-col items-center">
-                        <SaveIcon className="w-10 h-10" /><span className="mt-2 font-semibold">{status === 'saving' ? 'Salvando...' : 'Salvar'}</span>
+                {status === 'stopped' && (
+                    <button onClick={saveRecording} className="group relative flex flex-col items-center">
+                        <div className="bg-green-600 p-8 rounded-full hover:bg-green-700 shadow-lg transition-all">
+                            <SaveIcon className="w-12 h-12 text-white"/>
+                        </div>
+                        <span className="mt-4 text-sm font-bold tracking-widest text-green-400">SALVAR</span>
                     </button>
                 )}
             </div>
