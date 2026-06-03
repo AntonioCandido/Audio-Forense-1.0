@@ -21,7 +21,7 @@ interface AppContextType {
     deleteRecord: (id: string) => void;
     addLog: (log: TranscriptionLog) => void;
     addCredits: (amount: number) => void;
-    useCredit: () => boolean;
+    useCredit: (amount: number) => boolean;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -39,6 +39,27 @@ const AppContent: React.FC = () => {
         const saved = localStorage.getItem('af_credits');
         return saved ? parseInt(saved, 10) : 10;
     });
+    
+    // Polling backend to sync balance from Mercado Pago webhook logic
+    useEffect(() => {
+        const fetchBalance = async () => {
+            try {
+                const response = await fetch('/api/user/user_123');
+                if (response.ok) {
+                    const data = await response.json();
+                    setCredits(data.balance);
+                }
+            } catch (err) {
+                // Silently ignore if backend is not running or accessible
+            }
+        };
+
+        // Poll every 5 seconds
+        const interval = setInterval(fetchBalance, 5000);
+        fetchBalance(); // initial fetch
+        
+        return () => clearInterval(interval);
+    }, []);
     
     const [isCreditModalOpen, setIsCreditModalOpen] = useState(false);
     const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
@@ -70,9 +91,9 @@ const AppContent: React.FC = () => {
         setCredits(prev => prev + amount);
     }, []);
 
-    const useCredit = useCallback(() => {
-        if (credits > 0) {
-            setCredits(prev => prev - 1);
+    const useCredit = useCallback((amountToUse: number) => {
+        if (credits >= amountToUse) {
+            setCredits(prev => prev - amountToUse);
             return true;
         }
         return false;
@@ -91,7 +112,7 @@ const AppContent: React.FC = () => {
     };
 
     const BottomNavBar: React.FC = () => (
-        <div className="fixed bottom-0 left-0 right-0 bg-brand-secondary border-t border-brand-accent p-2 flex justify-around items-center md:hidden">
+        <div className="fixed bottom-0 left-0 right-0 bg-brand-secondary border-t border-brand-accent p-2 flex justify-around items-center md:hidden z-50">
             <button onClick={() => navigate('/')} className={`flex flex-col items-center p-2 rounded-lg ${location.pathname === '/' ? 'text-brand-cyan' : 'text-brand-light'}`}>
                 <HomeIcon className="w-6 h-6" />
                 <span className="text-xs mt-1">Painel</span>

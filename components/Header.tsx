@@ -20,7 +20,7 @@ export const Header: React.FC<HeaderProps> = ({ credits, onAddCreditsClick, onOp
           onClick={() => navigate('/')}
         >
           <LogoIcon className="w-8 h-8 text-brand-cyan" />
-          <h1 className="text-xl md:text-2xl font-bold text-brand-text">
+          <h1 className="text-[26px] font-bold text-brand-text">
             Áudio Forense
           </h1>
         </div>

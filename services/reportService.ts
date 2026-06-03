@@ -82,17 +82,31 @@ export const generatePdfReport = (record: AudioRecord) => {
         doc.setFontSize(11); // Tamanho 11 ou 12 é padrão
         doc.setTextColor(0);
         
-        const lines = doc.splitTextToSize(text, contentWidth);
+        const paragraphs = text.split('\n');
         
-        // Verifica quebra de página antes de escrever
-        if (currentY + (lines.length * 5) > pageHeight - 20) {
-            doc.addPage();
-            addHeader();
-            currentY = 40;
+        for (const p of paragraphs) {
+            if (!p.trim()) {
+                currentY += 5; // Extra space for empty lines
+                continue;
+            }
+            
+            const lines = doc.splitTextToSize(p, contentWidth);
+            
+            // Loop over lines to properly paginate large paragraphs
+            for (const line of lines) {
+                if (currentY > pageHeight - 25) {
+                    doc.addPage();
+                    addHeader();
+                    // Reinstate font settings after header
+                    doc.setFont('times', 'normal');
+                    doc.setFontSize(11);
+                    doc.setTextColor(0);
+                }
+                doc.text(line, margin, currentY);
+                currentY += 5;
+            }
+            currentY += 5; // Space between paragraphs
         }
-
-        doc.text(lines, margin, currentY);
-        currentY += (lines.length * 5) + 5; // Espaçamento entre parágrafos
     };
 
     // --- GERAÇÃO DO DOCUMENTO ---
@@ -105,8 +119,15 @@ export const generatePdfReport = (record: AudioRecord) => {
 
     // II - DO OBJETO DA PERÍCIA
     addSectionTitle('II', 'DO OBJETO DA PERÍCIA (ELEMENTO MOTIVADOR)');
-    addParagraph('O presente exame recai sobre arquivo de áudio digital coletado e preservado conforme descrito abaixo:');
+    addParagraph('O presente exame recai sobre arquivo de áudio digital coletado e preservado em ambiente controlado, conforme as especificações técnicas descritas abaixo:');
     
+    const captureParams = record.recordingSettings ? [
+        ['Ganho de Entrada (Pre-amp/DSP)', `${record.recordingSettings.gain.toFixed(1)}x`],
+        ['Taxa de Amostragem (Hertz)', `${record.recordingSettings.sampleRate} Hz`],
+        ['Resolução de Bit (Quantização)', `${record.recordingSettings.bitDepth}-bit`],
+        ['Canais de Áudio', record.recordingSettings.channels === 1 ? 'Mono' : 'Estéreo']
+    ] : [['Parâmetros de Hardware', 'Não registrados na coleta original']];
+
     autoTable(doc, {
         startY: currentY,
         body: [
@@ -115,13 +136,14 @@ export const generatePdfReport = (record: AudioRecord) => {
             ['Data da Coleta (Timestamp)', formatTimestamp(record.timestamp)],
             ['Duração do Registro', formatDurationFromMs(record.duration * 1000)],
             ['Formato do Arquivo', 'Container WEBM / Codec Opus'],
-            ['Dispositivo Captador', record.forensicData.deviceInfo]
+            ['Dispositivo Captador', record.forensicData.deviceInfo],
+            ...captureParams
         ],
-        theme: 'plain', // Tema simples, sem cores
+        theme: 'plain',
         styles: { 
             font: 'times', 
-            fontSize: 10, 
-            cellPadding: 2, 
+            fontSize: 9, 
+            cellPadding: 1.5, 
             lineColor: [0, 0, 0], 
             lineWidth: 0.1 
         },
@@ -133,8 +155,18 @@ export const generatePdfReport = (record: AudioRecord) => {
     });
     currentY = (doc as any).lastAutoTable.finalY + 10;
 
-    // III - DA INTEGRIDADE E CADEIA DE CUSTÓDIA
-    addSectionTitle('III', 'DA INTEGRIDADE E CADEIA DE CUSTÓDIA');
+    // III - CONFORMIDADE LEGAL E PRIVACIDADE
+    addSectionTitle('III', 'CONFORMIDADE LEGAL E PRIVACIDADE (LGPD)');
+    addParagraph(`A coleta e processamento deste material probatório foram realizados em estrita observância à Lei Geral de Proteção de Dados Pessoais (LGPD - Lei nº 13.709/2018).`);
+    
+    doc.setFont('times', 'bold');
+    doc.text(`Base Legal da Coleta: ${record.forensicData.legalBasis}`, margin, currentY);
+    currentY += 8;
+
+    addParagraph('Este sistema implementa o princípio de "Privacy by Design", garantindo que os fluxos de trabalho forenses respeitem os direitos fundamentais de liberdade e de privacidade e o livre desenvolvimento da personalidade da pessoa natural.');
+
+    // IV - DA INTEGRIDADE E CADEIA DE CUSTÓDIA
+    addSectionTitle('IV', 'DA INTEGRIDADE E CADEIA DE CUSTÓDIA');
     addParagraph('Para garantia da autenticidade e integridade da prova, utilizou-se o algoritmo de hash SHA-256 (Secure Hash Algorithm), calculado imediatamente após a cessação da gravação (bit-stream), garantindo que o material não sofreu alteração superveniente.');
 
     // Tabela de Hashes
@@ -173,8 +205,8 @@ export const generatePdfReport = (record: AudioRecord) => {
     });
     currentY = (doc as any).lastAutoTable.finalY + 10;
 
-    // IV - DA METODOLOGIA
-    addSectionTitle('IV', 'DA METODOLOGIA APLICADA');
+    // V - DA METODOLOGIA
+    addSectionTitle('V', 'DA METODOLOGIA APLICADA');
     addParagraph('Os exames foram realizados utilizando-se de ferramentas forenses automatizadas para transcrição e análise acústica. A metodologia baseia-se em:');
     
     const methodologyList = [
@@ -193,41 +225,57 @@ export const generatePdfReport = (record: AudioRecord) => {
     });
     currentY += 5;
 
-    // V - DOS EXAMES (TRANSCRIÇÃO)
-    addSectionTitle('V', 'DOS EXAMES: DEGRAVAÇÃO DE ÁUDIO');
+    const sanitizeText = (text: string) => {
+        if (!text) return "";
+        return text
+            // Remove markdown bold
+            .replace(/\*\*/g, '')
+            // Replace common smart quotes to standard quotes
+            .replace(/[\u2018\u2019]/g, "'")
+            .replace(/[\u201C\u201D]/g, '"')
+            // Replace em-dash and en-dash
+            .replace(/[\u2013\u2014]/g, '-')
+            // Remove any other character that is not Latin-1 (jsPDF basic font limit)
+            .replace(/[^\x00-\xFF\n\r]/g, '')
+            .trim();
+    };
+
+    // VI - DOS EXAMES (TRANSCRIÇÃO)
+    addSectionTitle('VI', 'DOS EXAMES: DEGRAVAÇÃO DE ÁUDIO');
     addParagraph('A seguir, apresenta-se a transcrição do conteúdo dialogal identificado na mídia. Ressalta-se que trechos inaudíveis ou ruídos foram anotados conforme percebidos pelo sistema de processamento.');
     
-    // Caixa para a transcrição (destaque visual sóbrio)
-    const transcript = record.forensicData.transcript || "Transcrição não realizada.";
-    doc.setFont('courier', 'normal'); // Courier para diferenciar o conteúdo transcrito
-    doc.setFontSize(9);
-    const transcriptLines = doc.splitTextToSize(transcript, contentWidth - 10);
+    // Caixa para a transcrição (destaque visual sóbrio) usando autoTable para gerenciar múltiplas páginas
+    const rawTranscript = record.forensicData.transcript || "Transcrição não realizada.";
+    const transcript = sanitizeText(rawTranscript);
     
-    // Fundo cinza claro para a transcrição
-    doc.setFillColor(250, 250, 250);
-    const boxHeight = (transcriptLines.length * 4) + 10;
+    autoTable(doc, {
+        startY: currentY,
+        body: [[transcript]],
+        theme: 'plain',
+        styles: {
+            font: 'helvetica',
+            fontSize: 10,
+            fillColor: [250, 250, 250],
+            textColor: [0, 0, 0],
+            cellPadding: 6,
+            lineWidth: 0.1,
+            lineColor: [0, 0, 0]
+        },
+        margin: { left: margin, right: margin }
+    });
     
-    if (currentY + boxHeight > pageHeight - 20) {
-        doc.addPage();
-        addHeader();
-        currentY = 40;
-    }
-    
-    doc.rect(margin, currentY, contentWidth, boxHeight, 'F');
-    doc.rect(margin, currentY, contentWidth, boxHeight, 'S'); // Borda
-    doc.text(transcriptLines, margin + 5, currentY + 7);
-    currentY += boxHeight + 10;
+    currentY = (doc as any).lastAutoTable.finalY + 10;
 
-    // VI - DA ANÁLISE TÉCNICA E CONCLUSÃO
-    addSectionTitle('VI', 'DA ANÁLISE TÉCNICA E CONCLUSÃO');
+    // VII - DA ANÁLISE TÉCNICA E CONCLUSÃO
+    addSectionTitle('VII', 'DA ANÁLISE TÉCNICA E CONCLUSÃO');
     doc.setFont('times', 'normal');
     doc.setFontSize(11);
     
-    const analysisText = record.forensicData.analysis || "Análise técnica não processada.";
+    const analysisText = sanitizeText(record.forensicData.analysis || "Análise técnica não processada.");
     addParagraph(analysisText);
     
-    // VII - DAS LIMITAÇÕES TÉCNICAS (Disclaimers Obrigatórios)
-    addSectionTitle('VII', 'DAS LIMITAÇÕES TÉCNICAS E RESSALVAS');
+    // VIII - DAS LIMITAÇÕES TÉCNICAS (Disclaimers Obrigatórios)
+    addSectionTitle('VIII', 'DAS LIMITAÇÕES TÉCNICAS E RESSALVAS');
     const limitations = [
         "Este laudo é fruto de processamento computacional assistido. A identificação de locutores (diarização) apresentada possui caráter probabilístico e não substitui a perícia fonoaudiológica forense tradicional em casos de impugnação de autoria vocal.",
         "A geolocalização apresentada depende da precisão dos sensores do dispositivo coletor (GPS/GNSS) e pode apresentar margem de erro variável.",
@@ -238,8 +286,8 @@ export const generatePdfReport = (record: AudioRecord) => {
         addParagraph(`• ${lim}`);
     });
 
-    // VIII - ENCERRAMENTO
-    addSectionTitle('VIII', 'DO ENCERRAMENTO');
+    // IX - ENCERRAMENTO
+    addSectionTitle('IX', 'DO ENCERRAMENTO');
     
     const closingText = `Nada mais havendo a relatar, encerra-se o presente Laudo Técnico, composto por ${(doc as any).internal.getNumberOfPages()} páginas, todas rubricadas digitalmente pelo sistema.`;
     addParagraph(closingText);

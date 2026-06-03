@@ -237,8 +237,8 @@ export const RecordView: React.FC = () => {
     };
 
     return (
-        <div className="flex flex-col items-center justify-center min-h-[70vh] p-4 bg-brand-secondary rounded-lg shadow-2xl border border-brand-accent/30 animate-fade-in relative">
-            <div className="w-full flex justify-between items-start mb-6 px-2">
+        <div className="flex flex-col items-center justify-between sm:justify-center min-h-[calc(100vh-140px)] sm:min-h-[70vh] p-4 sm:p-8 bg-brand-secondary rounded-lg shadow-2xl border border-brand-accent/30 animate-fade-in relative">
+            <div className="w-full flex justify-between items-start mb-4 sm:mb-6 px-2">
                 <div>
                     <h2 className="text-xl sm:text-2xl font-bold text-brand-cyan">Coleta Forense</h2>
                     <p className="text-xs text-brand-light">Controle de Hardware Ativo</p>
@@ -340,52 +340,67 @@ export const RecordView: React.FC = () => {
 
             {error && <div className="bg-red-900/50 border border-red-500 text-red-200 p-3 rounded-lg mb-6 flex items-center space-x-2 w-full max-w-md"><AlertTriangleIcon className="w-5 h-5"/><span>{error}</span></div>}
             
-            <input 
-                type="text" 
-                value={caseName} 
-                onChange={(e) => setCaseName(e.target.value)} 
-                placeholder="Identificador Único do Caso" 
-                className="w-full max-w-md bg-brand-primary border-2 border-brand-accent/50 rounded-lg py-3 px-4 mb-8 text-center focus:ring-2 focus:ring-brand-cyan outline-none transition-all" 
-                disabled={status === 'recording'}
-            />
+            <div className="flex-1 w-full flex flex-col items-center justify-center">
+                <input 
+                    type="text" 
+                    value={caseName} 
+                    onChange={(e) => setCaseName(e.target.value)} 
+                    placeholder="Identificador Único do Caso" 
+                    className="w-full max-w-md bg-brand-primary border-2 border-brand-accent/50 rounded-lg py-3 px-4 mb-4 sm:mb-8 text-center focus:ring-2 focus:ring-brand-cyan outline-none transition-all" 
+                    disabled={status === 'recording'}
+                />
 
-            <div className="text-center mb-10 w-full flex flex-col items-center relative">
-                {status === 'recording' ? (
-                    <div className="relative w-full max-w-md">
-                        <canvas ref={canvasRef} className="w-full h-32 mb-6 bg-brand-primary rounded-xl border border-brand-cyan/20 shadow-inner" />
-                        <div className="absolute top-2 right-2 flex space-x-2">
-                            <span className="text-[10px] bg-brand-secondary px-2 py-1 rounded text-brand-cyan border border-brand-cyan/30">
-                                {gain.toFixed(1)}x GAIN
-                            </span>
-                            <span className="text-[10px] bg-brand-secondary px-2 py-1 rounded text-brand-light border border-brand-accent/30">
-                                {sampleRate/1000}kHz
-                            </span>
+                <div className="text-center mb-4 sm:mb-10 w-full flex flex-col items-center relative">
+                    {status === 'recording' ? (
+                        <div className="relative w-full max-w-md">
+                            <canvas ref={canvasRef} className="w-full h-24 sm:h-32 mb-4 sm:mb-6 bg-brand-primary rounded-xl border border-brand-cyan/20 shadow-inner" />
+                            <div className="absolute top-2 right-2 flex space-x-2">
+                                <span className="text-[10px] bg-brand-secondary px-2 py-1 rounded text-brand-cyan border border-brand-cyan/30">
+                                    {gain.toFixed(1)}x GAIN
+                                </span>
+                                <span className="text-[10px] bg-brand-secondary px-2 py-1 rounded text-brand-light border border-brand-accent/30">
+                                    {sampleRate/1000}kHz
+                                </span>
+                            </div>
                         </div>
+                    ) : (
+                        <div className="h-24 sm:h-32 w-full max-w-md flex items-center justify-center text-brand-light opacity-20 border border-dashed border-brand-accent rounded-xl mb-4 sm:mb-6">
+                            <MicIcon className="w-12 h-12 sm:w-16 sm:h-16" />
+                        </div>
+                    )}
+                    
+                    <p className="text-5xl sm:text-6xl font-mono text-brand-cyan mb-2">{formatDurationFromMs(duration).split('.')[0]}</p>
+                    <div className="flex items-center text-xs text-brand-light uppercase tracking-tighter">
+                        <LocationMarkerIcon className={`w-4 h-4 mr-1 ${geolocation ? 'text-green-400' : 'animate-pulse'}`}/>
+                        {geolocation ? `GEO: ${geolocation.latitude.toFixed(4)}, ${geolocation.longitude.toFixed(4)}` : 'AGUARDANDO GPS'}
                     </div>
-                ) : (
-                    <div className="h-32 w-full max-w-md flex items-center justify-center text-brand-light opacity-20 border border-dashed border-brand-accent rounded-xl mb-6">
-                        <MicIcon className="w-16 h-16" />
-                    </div>
-                )}
-                
-                <p className="text-6xl font-mono text-brand-cyan mb-2">{formatDurationFromMs(duration).split('.')[0]}</p>
-                <div className="flex items-center text-xs text-brand-light uppercase tracking-tighter">
-                    <LocationMarkerIcon className={`w-4 h-4 mr-1 ${geolocation ? 'text-green-400' : 'animate-pulse'}`}/>
-                    {geolocation ? `GEO: ${geolocation.latitude.toFixed(4)}, ${geolocation.longitude.toFixed(4)}` : 'AGUARDANDO GPS'}
                 </div>
             </div>
 
-            <div className="flex items-center justify-center space-x-8">
+            <div className="flex items-center justify-center space-x-4 sm:space-x-8 mb-4 sm:mb-0 w-full">
                 {status === 'idle' && (
                     <button onClick={startRecording} className="group relative flex flex-col items-center">
-                        <div className="bg-red-600 p-8 rounded-full hover:bg-red-700 shadow-[0_0_20px_rgba(220,38,38,0.3)] transition-all transform hover:scale-105 active:scale-95">
-                            <MicIcon className="w-12 h-12 text-white"/>
+                        <div className="bg-red-600 p-6 sm:p-8 rounded-full hover:bg-red-700 shadow-[0_0_20px_rgba(220,38,38,0.3)] transition-all transform hover:scale-105 active:scale-95">
+                            <MicIcon className="w-10 h-10 sm:w-12 sm:h-12 text-white"/>
                         </div>
-                        <span className="mt-4 text-sm font-bold tracking-widest text-brand-light group-hover:text-brand-cyan">GRAVAR</span>
+                        <span className="mt-3 sm:mt-4 text-xs sm:text-sm font-bold tracking-widest text-brand-light group-hover:text-brand-cyan">GRAVAR</span>
                     </button>
                 )}
                 {status === 'recording' && (
-                    <>
+                    <div className="flex flex-col items-center gap-8 w-full">
+                        <div className="flex flex-col md:hidden items-center w-full max-w-xs">
+                             <label className="text-xs text-brand-light block text-center mb-2">GANHO (AMP)</label>
+                             <input 
+                                type="range" 
+                                min="0.5" 
+                                max="4.0" 
+                                step="0.1" 
+                                value={gain} 
+                                onChange={(e) => setGain(parseFloat(e.target.value))}
+                                className="w-full appearance-none h-2 bg-brand-primary rounded-lg cursor-pointer accent-brand-cyan shadow-lg border border-brand-accent"
+                            />
+                        </div>
+
                         <div className="absolute top-1/2 -translate-y-1/2 left-4 md:left-20 hidden md:block">
                              <label className="text-xs text-brand-light block text-center mb-2">AJUSTE DE GANHO</label>
                              <input 
@@ -400,19 +415,19 @@ export const RecordView: React.FC = () => {
                         </div>
 
                         <button onClick={stopRecording} className="group relative flex flex-col items-center">
-                            <div className="bg-brand-cyan p-8 rounded-full shadow-[0_0_20px_rgba(0,245,212,0.3)] animate-pulse">
-                                <StopIcon className="w-12 h-12 text-brand-primary"/>
+                            <div className="bg-brand-cyan p-6 sm:p-8 rounded-full shadow-[0_0_20px_rgba(0,245,212,0.3)] animate-pulse">
+                                <StopIcon className="w-10 h-10 sm:w-12 sm:h-12 text-brand-primary"/>
                             </div>
-                            <span className="mt-4 text-sm font-bold tracking-widest text-brand-cyan">PARAR</span>
+                            <span className="mt-3 sm:mt-4 text-xs sm:text-sm font-bold tracking-widest text-brand-cyan">PARAR</span>
                         </button>
-                    </>
+                    </div>
                 )}
                 {status === 'stopped' && (
                     <button onClick={saveRecording} className="group relative flex flex-col items-center">
-                        <div className="bg-green-600 p-8 rounded-full hover:bg-green-700 shadow-lg transition-all">
-                            <SaveIcon className="w-12 h-12 text-white"/>
+                        <div className="bg-green-600 p-6 sm:p-8 rounded-full hover:bg-green-700 shadow-lg transition-all transform hover:scale-105 active:scale-95">
+                            <SaveIcon className="w-10 h-10 sm:w-12 sm:h-12 text-white"/>
                         </div>
-                        <span className="mt-4 text-sm font-bold tracking-widest text-green-400">SALVAR</span>
+                        <span className="mt-3 sm:mt-4 text-xs sm:text-sm font-bold tracking-widest text-green-400">SALVAR</span>
                     </button>
                 )}
             </div>

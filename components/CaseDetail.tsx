@@ -10,12 +10,13 @@ import { ForensicPlayer } from './ForensicPlayer';
 import { ClockIcon, LocationMarkerIcon, DocumentReportIcon, TrashIcon, AnalyzeIcon, ChevronLeftIcon, FingerPrintIcon, XIcon, CogIcon, CheckCircleIcon, ClipboardListIcon, AlertTriangleIcon, PlayIcon, PauseIcon } from './Icons';
 import { formatDurationFromMs, formatTimestamp } from '../utils/formatters';
 
-export const CaseDetail: React.FC<{ useCredit: () => boolean }> = ({ useCredit }) => {
+export const CaseDetail: React.FC<{ useCredit: (amount: number) => boolean }> = ({ useCredit }) => {
     const { id } = useParams();
     const navigate = useNavigate();
     const { records, updateRecord, deleteRecord, addLog } = useApp();
     const [isAnalyzing, setIsAnalyzing] = useState(false);
     const [showAudit, setShowAudit] = useState(false);
+    const [error, setError] = useState<string | null>(null);
     
     const record = useMemo(() => records.find(r => r.id === id), [records, id]);
 
@@ -27,7 +28,16 @@ export const CaseDetail: React.FC<{ useCredit: () => boolean }> = ({ useCredit }
     };
 
     const handleAnalyze = async () => {
-        if (!record || !useCredit()) return;
+        if (!record) return;
+        setError(null);
+        
+        const requiredCredits = Math.max(10, Math.ceil((record.duration / 1000) / 5) * 10);
+        
+        if (!useCredit(requiredCredits)) {
+            setError(`Créditos insuficientes! São necessários ${requiredCredits} créditos para analisar este áudio.`);
+            return;
+        }
+        
         setIsAnalyzing(true);
         try {
             const { transcript, analysis, tokenUsage } = await generateForensicAnalysis(record.audioBlob, record.duration, record.timestamp, record.geolocation);
@@ -74,19 +84,21 @@ const handleDelete = async () => {
 
     return (
         <div className="max-w-6xl mx-auto animate-fade-in pb-12">
-            <div className="flex justify-between items-center mb-8">
+            {error && <div className="bg-red-900/50 border border-red-500 text-red-200 p-4 rounded-lg mb-6 flex items-center space-x-2"><AlertTriangleIcon className="w-5 h-5"/><span>{error}</span></div>}
+            
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8">
                 <button onClick={() => navigate('/')} className="text-brand-light hover:text-brand-cyan flex items-center transition-colors">
                     <ChevronLeftIcon className="w-5 h-5 mr-1"/> Painel Principal
                 </button>
-                <div className="flex space-x-3">
-                    <button onClick={handleDelete} className="flex items-center px-4 py-2 bg-brand-primary border border-red-500/50 rounded-lg text-red-500 hover:bg-red-500/10 transition-all text-sm font-semibold">
-                        <TrashIcon className="w-4 h-4 mr-2"/> Excluir
+                <div className="flex flex-wrap sm:flex-nowrap gap-2 w-full sm:w-auto justify-end">
+                    <button onClick={handleDelete} className="flex-1 sm:flex-none justify-center items-center px-4 py-2 bg-brand-primary border border-red-500/50 rounded-lg text-red-500 hover:bg-red-500/10 transition-all text-sm font-semibold flex">
+                        <TrashIcon className="w-4 h-4 mr-2"/> <span className="hidden sm:inline">Excluir</span>
                     </button>
-                    <button onClick={() => setShowAudit(true)} className="flex items-center px-4 py-2 bg-brand-primary border border-brand-accent/50 rounded-lg text-brand-cyan hover:bg-brand-accent/20 transition-all text-sm font-semibold">
+                    <button onClick={() => setShowAudit(true)} className="flex-1 sm:flex-none justify-center items-center px-4 py-2 bg-brand-primary border border-brand-accent/50 rounded-lg text-brand-cyan hover:bg-brand-accent/20 transition-all text-sm font-semibold flex">
                         <ClipboardListIcon className="w-4 h-4 mr-2"/> Cadeia de Custódia
                     </button>
-                    <button onClick={() => { logEvent('EXPORT', 'Geração de Laudo Técnico PDF'); generatePdfReport(record); }} className="flex items-center px-4 py-2 bg-blue-600 rounded-lg text-white hover:bg-blue-700 transition-all shadow-lg text-sm font-semibold">
-                        <DocumentReportIcon className="w-4 h-4 mr-2"/> Gerar Laudo Pericial
+                    <button onClick={() => { logEvent('EXPORT', 'Geração de Laudo Técnico PDF'); generatePdfReport(record); }} className="w-full sm:w-auto mt-2 sm:mt-0 justify-center items-center px-4 py-2 bg-blue-600 rounded-lg text-white hover:bg-blue-700 transition-all shadow-lg text-sm font-semibold flex">
+                        <DocumentReportIcon className="w-4 h-4 mr-2"/> Gerar Laudo
                     </button>
                 </div>
             </div>
@@ -199,10 +211,17 @@ const handleDelete = async () => {
                                     <button 
                                         onClick={handleAnalyze} 
                                         disabled={isAnalyzing} 
-                                        className="w-full bg-brand-cyan hover:opacity-90 text-brand-primary font-bold py-4 rounded-xl flex items-center justify-center space-x-3 transition-all transform active:scale-95 shadow-lg"
+                                        className="w-full bg-brand-cyan hover:opacity-90 text-brand-primary font-bold py-4 rounded-xl flex flex-col items-center justify-center space-y-1 transition-all transform active:scale-95 shadow-lg"
                                     >
-                                        <AnalyzeIcon className="w-6 h-6"/> 
-                                        <span>{isAnalyzing ? 'PROCESSANDO CÓPIA FORENSE...' : 'EXECUTAR ANÁLISE PERICIAL'}</span>
+                                        <div className="flex flex-row items-center space-x-3">
+                                            <AnalyzeIcon className="w-6 h-6"/> 
+                                            <span>{isAnalyzing ? 'PROCESSANDO CÓPIA FORENSE...' : 'EXECUTAR ANÁLISE PERICIAL'}</span>
+                                        </div>
+                                        {!isAnalyzing && (
+                                            <span className="text-xs opacity-75 font-normal">
+                                                Custo: {Math.max(10, Math.ceil((record.duration / 1000) / 5) * 10)} créditos
+                                            </span>
+                                        )}
                                     </button>
                                 </div>
                             </div>

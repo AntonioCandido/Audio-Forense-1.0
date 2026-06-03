@@ -95,22 +95,22 @@ export const ForensicPlayer: React.FC<ForensicPlayerProps> = ({ audioBlob, durat
         <div className="bg-brand-primary p-4 rounded-xl border border-brand-accent/30 shadow-inner">
             <audio 
                 ref={audioRef} 
-                src={audioUrl} 
+                src={audioUrl || undefined} 
                 onTimeUpdate={handleTimeUpdate} 
                 onEnded={() => setIsPlaying(false)}
                 className="hidden"
             />
             
             <div className="flex flex-col space-y-4">
-                <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-4">
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+                    <div className="flex items-center space-x-4 w-full sm:w-auto">
                         <button 
                             onClick={togglePlay}
-                            className="w-12 h-12 bg-brand-cyan text-brand-primary rounded-full flex items-center justify-center hover:scale-105 transition-transform active:scale-95 shadow-lg"
+                            className="w-12 h-12 flex-shrink-0 bg-brand-cyan text-brand-primary rounded-full flex items-center justify-center hover:scale-105 transition-transform active:scale-95 shadow-lg"
                         >
                             {isPlaying ? <PauseIcon className="w-6 h-6"/> : <PlayIcon className="w-6 h-6 ml-1"/>}
                         </button>
-                        <div>
+                        <div className="flex-grow">
                             <p className="text-xs font-mono text-brand-cyan uppercase tracking-widest font-bold">Playback Forense</p>
                             <div className="flex items-center text-brand-light font-mono text-sm">
                                 <ClockIcon className="w-4 h-4 mr-1"/>
@@ -121,7 +121,7 @@ export const ForensicPlayer: React.FC<ForensicPlayerProps> = ({ audioBlob, durat
                         </div>
                     </div>
 
-                    <div className="flex bg-brand-secondary rounded-lg p-1 border border-brand-accent/20">
+                    <div className="flex bg-brand-secondary rounded-lg p-1 border border-brand-accent/20 w-full sm:w-auto justify-between sm:justify-start">
                         {[0.5, 1, 1.5, 2].map(rate => (
                             <button
                                 key={rate}
