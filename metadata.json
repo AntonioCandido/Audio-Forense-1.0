@@ -1,9 +1,0 @@
-{
-  "name": "Áudio Forense",
-  "description": "Uma solução forense digital para coleta, transcrição e análise de áudios em dispositivos móveis, garantindo segurança, autenticidade e validade jurídica dos registros.",
-  "requestFramePermissions": [
-    "microphone",
-    "geolocation"
-  ],
-  "majorCapabilities": []
-}
